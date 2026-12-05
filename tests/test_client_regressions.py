@@ -43,6 +43,23 @@ class ClientRegressionTests(unittest.TestCase):
         self.assertEqual(client._normalize_url('/seg.ts', 'https://site.example/path'),
                          'https://site.example/seg.ts')
 
+    def test_parse_m3u8_links_preserves_query_string_on_child_playlists(self):
+        client = BaseClient(request_timeout=1)
+        master = (
+            '#EXTM3U\n'
+            '#EXT-X-STREAM-INF:BANDWIDTH=1001000,RESOLUTION=1280x720,NAME="720p"\n'
+            '/api/v1/orbit/hls/1/master.m3u8?u=https%3A%2F%2Fcdn.example%2F720.m3u8\n'
+        )
+        client._send_request = Mock(return_value=master)
+        client._get_video_metadata = Mock(return_value=(60, None, '1280x720'))
+        client._get_download_size = Mock(return_value=None)
+        links = client._parse_m3u8_links('https://dramahq.tv/api/v1/orbit/hls/1/master.m3u8', 'https://dramahq.tv/')
+        self.assertIn('720', links)
+        self.assertEqual(
+            links['720']['downloadLink'],
+            'https://dramahq.tv/api/v1/orbit/hls/1/master.m3u8?u=https%3A%2F%2Fcdn.example%2F720.m3u8',
+        )
+
     def test_hls_uri_resolution_handles_scheme_relative_and_queries(self):
         downloader = HLSDownloader.__new__(HLSDownloader)
         self.assertEqual(set(downloader._collect_ts_urls(

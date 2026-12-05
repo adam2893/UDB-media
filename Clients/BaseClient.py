@@ -228,7 +228,7 @@ class BaseClient():
 
         _regex_list = lambda data, rgx, grp: [ url.group(grp) for url in re.finditer(rgx, data) ]
         resolutions = _regex_list(master_m3u8_data, r'RESOLUTION=(\d+x\d+)', 1)
-        resolution_links = _regex_list(master_m3u8_data, r'RESOLUTION=(\d+x\d+).*?\n(.*\.m3u8)', 2)
+        resolution_links = _regex_list(master_m3u8_data, r'RESOLUTION=(\d+x\d+)[^\n]*\n([^\r\n]+)', 2)
         try:
             resolution_names = _regex_list(master_m3u8_data, r'RESOLUTION=(.*),NAME="([0-9a-zA-Z]+)"', 2)
         except:
