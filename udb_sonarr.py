@@ -137,7 +137,7 @@ class UDBSonarrDaemon:
         site_client_config = sonarr_config.get('site_client', 'all')
         if isinstance(site_client_config, str):
             if site_client_config.lower() == 'all':
-                self.site_client_names = ['kisskh', 'animepahe', 'asiaflix', '7movies']
+                self.site_client_names = ['kisskh', 'dramahq', 'animepahe', 'asiaflix', '7movies']
             elif ',' in site_client_config:
                 # e.g. env UDB_SITE_CLIENT="kisskh,asiaflix"
                 self.site_client_names = [s.strip().lower() for s in site_client_config.split(',') if s.strip()]
@@ -204,6 +204,7 @@ class UDBSonarrDaemon:
             'verify_country': sonarr_config.get('verify_country', True),
         }
         self.matcher = SeriesMatcher(matcher_config)
+        self.title_aliases = sonarr_config.get('title_aliases', {}) or {}
 
         # Optional TMDB integration: resolves alternate/original titles so the
         # matcher can find shows whose site title differs from Sonarr's.
@@ -226,6 +227,11 @@ class UDBSonarrDaemon:
             'config_key': 'Anime, Drama, Movies & TV Shows (Kisskh)',
             'import_path': 'Clients.KissKhClient',
             'class_name': 'KissKhClient'
+        },
+        'dramahq': {
+            'config_key': 'Asian Dramas & Movies (DramaHQ)',
+            'import_path': 'Clients.DramaHQClient',
+            'class_name': 'DramaHQClient'
         },
         'animepahe': {
             'config_key': 'Anime (Animepahe)',
@@ -299,6 +305,48 @@ class UDBSonarrDaemon:
         first client with a match.
         '''
         sonarr_series = self._enrich_series_origin(sonarr_series)
+
+        # Collect alternate titles once for both site search fallback and matching:
+        # 1) user-configured title_aliases, 2) Sonarr alternateTitles, 3) TMDB aliases.
+        extra_titles = []
+        seen_titles = {series_title.strip().lower()}
+
+        def _add_alias(title):
+            if not isinstance(title, str):
+                return
+            t = title.strip()
+            if t and t.lower() not in seen_titles:
+                seen_titles.add(t.lower())
+                extra_titles.append(t)
+
+        title_aliases = getattr(self, 'title_aliases', {}) or {}
+        if isinstance(title_aliases, dict):
+            series_id = sonarr_series.get('id')
+            title_lower = series_title.strip().lower()
+            for key, val in title_aliases.items():
+                if (series_id is not None and str(key) == str(series_id)) or str(key).strip().lower() == title_lower:
+                    vals = val if isinstance(val, list) else [val]
+                    for v in vals:
+                        _add_alias(v)
+
+        for alt in sonarr_series.get('alternateTitles', []) or []:
+            _add_alias(alt.get('title') if isinstance(alt, dict) else alt)
+
+        sonarr_synopsis = ''
+        if self.tmdb_client:
+            try:
+                for alias in self.tmdb_client.get_series_aliases(
+                    tmdb_id=sonarr_series.get('tmdbId'),
+                    tvdb_id=sonarr_series.get('tvdbId'),
+                ):
+                    _add_alias(alias)
+                sonarr_synopsis = self.tmdb_client.get_series_overview(
+                    tmdb_id=sonarr_series.get('tmdbId'),
+                    tvdb_id=sonarr_series.get('tvdbId'),
+                )
+            except Exception as e:
+                self.logger.debug(f'TMDB lookup failed for [{series_title}]: {e}')
+
         matches = []
         for client_name in self.site_client_names:
             client = self.site_clients.get(client_name)
@@ -321,11 +369,17 @@ class UDBSonarrDaemon:
 
             # KissKh's search API is literal-ish: 'q=Us' does NOT return
             # "Us (2025)", but 'q=Us 2025' does. If a title-only search
-            # fails to match, retry with "<title> <year>" appended.
+            # fails to match, retry with "<title> <year>" appended, then
+            # fall back to alternate titles (config overrides, Sonarr, TMDB).
             queries = [series_title]
             year = str(sonarr_series.get('year', '')).strip()
             if year and year.isdigit():
                 queries.append(f'{series_title} {year}')
+            ascii_aliases = [t for t in extra_titles if t.isascii()]
+            non_ascii_aliases = [t for t in extra_titles if not t.isascii()]
+            for alias in (ascii_aliases + non_ascii_aliases)[:10]:
+                if alias not in queries:
+                    queries.append(alias)
 
             search_results = None
             for query in queries:
@@ -340,23 +394,6 @@ class UDBSonarrDaemon:
                 if not search_results:
                     self.logger.debug(f'No results on {client_name} for [{query}]')
                     continue
-
-                # Optional: fetch TMDB alternate titles to widen the match
-                # (helps when the site's title differs from Sonarr's, e.g. Thai BL)
-                extra_titles = []
-                sonarr_synopsis = ''
-                if self.tmdb_client:
-                    try:
-                        extra_titles = self.tmdb_client.get_series_aliases(
-                            tmdb_id=sonarr_series.get('tmdbId'),
-                            tvdb_id=sonarr_series.get('tvdbId'),
-                        )
-                        sonarr_synopsis = self.tmdb_client.get_series_overview(
-                            tmdb_id=sonarr_series.get('tmdbId'),
-                            tvdb_id=sonarr_series.get('tvdbId'),
-                        )
-                    except Exception as e:
-                        self.logger.debug(f'TMDB lookup failed for [{series_title}]: {e}')
 
                 # Post-filter by country: drop results from wrong regions before scoring.
                 # KissKh's search API doesn't support country filtering, so we filter
@@ -395,7 +432,7 @@ class UDBSonarrDaemon:
                     extra_titles=extra_titles, sonarr_synopsis=sonarr_synopsis,
                 )
                 above = [(score, idx, res, raw) for score, idx, res, raw in scored
-                         if self.matcher.is_qualified(sonarr_series, res, raw, sonarr_synopsis)]
+                         if self.matcher.is_qualified(sonarr_series, res, raw, sonarr_synopsis, extra_titles=extra_titles)]
                 if not above:
                     self.logger.debug(f'No match on {client_name} for query [{query}], trying next query')
                     continue

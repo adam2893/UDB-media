@@ -86,6 +86,18 @@ class OriginMatchingTests(unittest.TestCase):
         self.assertFalse(matcher.is_qualified(series, results[3], 0.7))
         self.assertFalse(matcher.is_qualified(series, dict(results[1], country=''), 0.7))
 
+    def test_alternate_title_search_fallback_matches_site_title(self):
+        series = {'id': 77, 'title': 'Raeng Ngao', 'year': 2026, 'countryCode': 'TH',
+                  'alternateTitles': [{'title': 'แรงเงา'}]}
+        self.daemon.title_aliases = {'Raeng Ngao': ['The Hidden Shadows']}
+        self.daemon.site_clients['test'].search.side_effect = (
+            lambda q: {1: {'title': 'The Hidden Shadows (2026)', 'country': 'Thailand', 'year': '2026'}}
+            if q == 'The Hidden Shadows' else {}
+        )
+        matched = self.daemon.find_series_on_clients('Raeng Ngao', series)
+        self.assertIsNotNone(matched)
+        self.assertEqual(matched[2]['title'], 'The Hidden Shadows (2026)')
+
 
 if __name__ == '__main__':
     unittest.main()

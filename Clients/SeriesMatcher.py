@@ -66,7 +66,8 @@ class SeriesMatcher:
 
     def is_qualified(self, sonarr_series: Dict[str, Any],
                      result: Dict[str, Any], raw_title_score: float,
-                     sonarr_synopsis: str = '') -> bool:
+                     sonarr_synopsis: str = '',
+                     extra_titles: Optional[List[str]] = None) -> bool:
         '''
         Decide whether a search result is a confident-enough match to act on.
 
@@ -85,8 +86,13 @@ class SeriesMatcher:
           describe the same show.
         - below match_threshold: not a match.
         '''
-        sonarr_title = self._normalize_title(sonarr_series.get('title', ''))
         result_title = self._normalize_title(result.get('title', ''))
+        candidates = [self._normalize_title(sonarr_series.get('title', ''))]
+        for alt in (extra_titles or []):
+            alt_norm = self._normalize_title(alt)
+            if alt_norm and alt_norm not in candidates:
+                candidates.append(alt_norm)
+        sonarr_title = max(candidates, key=lambda t: self._similarity(t, result_title))
         overlap = self._word_overlap(sonarr_title, result_title)
         containment = self._word_containment(sonarr_title, result_title)
         synopsis_sim = self._synopsis_similarity(
@@ -340,7 +346,7 @@ class SeriesMatcher:
         scored = self.score_all_results(sonarr_series, kisskh_results, extra_titles, sonarr_synopsis)
         # Qualification is tiered: raw title alone above high_conf_threshold,
         # otherwise marginal matches must be confirmed by year/country.
-        if scored and self.is_qualified(sonarr_series, scored[0][2], scored[0][3], sonarr_synopsis):
+        if scored and self.is_qualified(sonarr_series, scored[0][2], scored[0][3], sonarr_synopsis, extra_titles=extra_titles):
             _, idx, result, raw = scored[0]
             self.logger.info(f'Series matched: Sonarr [{sonarr_series.get("title")}] -> [{result.get("title")}] (raw title: {raw:.2f})')
             return (idx, result)

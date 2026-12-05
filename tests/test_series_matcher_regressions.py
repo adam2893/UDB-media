@@ -28,6 +28,14 @@ class SeriesMatcherRegressionTests(unittest.TestCase):
             series, result, 0.65,
             'A player must navigate love, family, and rivalry.'))
 
+    def test_extra_title_alias_qualifies_without_synopsis(self):
+        series = {'title': 'Raeng Ngao', 'year': 2026, 'countryCode': 'TH'}
+        results = {1: {'title': 'The Hidden Shadows (2026)', 'year': '2026',
+                       'country': 'Thailand', 'description': ''}}
+        matched = self.matcher.match_series(series, results, extra_titles=['The Hidden Shadows'])
+        self.assertIsNotNone(matched)
+        self.assertEqual(matched[0], 1)
+
 
 if __name__ == '__main__':
     unittest.main()

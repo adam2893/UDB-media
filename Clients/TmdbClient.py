@@ -88,9 +88,10 @@ class TmdbClient:
 
         try:
             detail = self._get_series_detail(resolved)
-            original = detail.get('original_name')
-            if original and original not in aliases:
-                aliases.append(original)
+            for key in ('name', 'original_name'):
+                val = detail.get(key)
+                if val and val not in aliases:
+                    aliases.append(val)
         except Exception as e:
             self.logger.warning(f'TMDB series detail failed for id {resolved}: {e}')
 

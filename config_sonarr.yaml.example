@@ -37,9 +37,8 @@ SonarrConfig:
   
   # Which site clients to use for downloading
   # Can be a single name, a list, or 'all'
-  # Options: kisskh, animepahe, asiaflix, 7movies (experimental)
-  # 'all' retains kisskh, animepahe, asiaflix only (KissKh preferred).
-  # 'all' includes all four providers, including 7movies.
+  # Options: kisskh, dramahq, animepahe, asiaflix, 7movies (experimental)
+  # 'all' tries all providers in order (KissKh first, DramaHQ second).
   site_client: all
   
   # Only process series that carry at least one of these Sonarr tags.
@@ -71,6 +70,16 @@ SonarrConfig:
   #       1: 0        # Season 1 starts at KissKh ep 1 (offset 0)
   #       2: 16       # Season 2 starts at KissKh ep 17 (offset 16)
   season_mappings: {}
+
+  # Title alias overrides for shows whose site title differs from Sonarr/TVDB
+  # (e.g. Sonarr has a romanized title while KissKh uses an English title).
+  # Keyed by Sonarr series ID or exact series title (case-insensitive).
+  # Value can be a single string or a list of alternate search titles.
+  # Example:
+  #   title_aliases:
+  #     "Raeng Ngao":
+  #       - "The Hidden Shadows"
+  title_aliases: {}
 
 # ─────────────────────────────────────────────────────────────
 # KissKh Client Configuration
@@ -114,6 +123,17 @@ Anime, Drama, Movies & TV Shows (Kisskh):
   # Cloudflare with a real browser and exposes GET /resolve/{episode_id}.
   # Run it:  uvicorn main:app --port 8000  (see its README)
   kisskh_api_fallback_url: ''
+
+# ─────────────────────────────────────────────────────────────
+# DramaHQ Client Configuration
+# ─────────────────────────────────────────────────────────────
+Asian Dramas & Movies (DramaHQ):
+  base_url: https://dramahq.tv/
+  search_url: api/v1/catalog/search?q=
+  download_dir: /tmp/udb-sonarr
+  request_timeout: 30
+  alternate_resolution_selector: 'highest'
+  search_limit: 20
 
 # ─────────────────────────────────────────────────────────────
 # AnimePahe Client Configuration

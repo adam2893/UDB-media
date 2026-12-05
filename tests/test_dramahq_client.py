@@ -1,0 +1,103 @@
+import json
+import sys
+import types
+import unittest
+from unittest.mock import Mock
+
+# Keep runnable in minimal test environments without optional runtime deps.
+if 'Cryptodome' not in sys.modules:
+    cipher = types.ModuleType('Cryptodome.Cipher')
+    cipher.AES = types.SimpleNamespace(block_size=16)
+    crypto = types.ModuleType('Cryptodome')
+    crypto.Cipher = cipher
+    sys.modules['Cryptodome'] = crypto
+    sys.modules['Cryptodome.Cipher'] = cipher
+if 'tqdm' not in sys.modules:
+    tqdm = types.ModuleType('tqdm.auto')
+    tqdm.tqdm = lambda iterable=None, **kwargs: iterable
+    sys.modules['tqdm'] = types.ModuleType('tqdm')
+    sys.modules['tqdm.auto'] = tqdm
+
+from Clients.DramaHQClient import DramaHQClient
+
+
+class DramaHQClientTests(unittest.TestCase):
+    def setUp(self):
+        self.client = DramaHQClient({'base_url': 'https://dramahq.tv/'})
+
+    def test_search_parses_catalog_results(self):
+        resp = Mock()
+        resp.status_code = 200
+        resp.json.return_value = {
+            'results': [{
+                'id': 315323,
+                'title': 'The Hidden Shadows',
+                'detailUrl': '/drama/the-hidden-shadows',
+                'originCountry': 'TH',
+                'releaseDate': '2026-10-23',
+                'episodesCount': 16,
+                'mediaType': 'tv',
+                'overview': 'Twin sisters story.',
+            }]
+        }
+        self.client._send_request = Mock(return_value=resp)
+
+        results = self.client.search('The Hidden Shadows')
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[1]['title'], 'The Hidden Shadows')
+        self.assertEqual(results[1]['year'], '2026')
+        self.assertEqual(results[1]['country'], 'TH')
+        self.assertEqual(results[1]['detailUrl'], '/drama/the-hidden-shadows')
+
+    def test_fetch_episodes_list_and_links_with_locked_episode(self):
+        detail_payload = {
+            'cleanSlug': 'the-hidden-shadows',
+            'episodes': [
+                {'seasonNumber': 1, 'episodeNumber': 1, 'isLocked': False,
+                 'watchUrl': '/watch/drama/the-hidden-shadows/season-1/episode-1'},
+                {'seasonNumber': 1, 'episodeNumber': 2, 'isLocked': True,
+                 'watchUrl': '/watch/drama/the-hidden-shadows/season-1/episode-2'},
+            ],
+        }
+        watch_payload = {
+            'cleanSlug': 'the-hidden-shadows',
+            'warmPayload': {
+                'audioLanguageGroups': [{
+                    'languageCode': 'th',
+                    'servers': [{
+                        'directCdnUrl': 'https://cdn.example/master.m3u8',
+                        'providerId': 'kisskh',
+                    }],
+                }],
+                'subtitleTracks': [
+                    {'label': 'English', 'url': '/subs/en.vtt'},
+                ],
+            },
+        }
+        detail_html = f'<script type="application/json">{json.dumps(detail_payload)}</script>'
+        watch_html = f'<script type="application/json">{json.dumps(watch_payload)}</script>'
+
+        self.client._send_request = Mock(side_effect=[detail_html, watch_html])
+        self.client._get_download_links = Mock(return_value={
+            '720': {'downloadLink': 'https://cdn.example/720.m3u8', 'downloadType': 'hls', 'resolution_size': '100 MB'}
+        })
+
+        eps = self.client.fetch_episodes_list({
+            'title': 'The Hidden Shadows',
+            'detailUrl': '/drama/the-hidden-shadows',
+        })
+        self.assertEqual(len(eps), 2)
+        self.assertFalse(eps[0]['isLocked'])
+        self.assertTrue(eps[1]['isLocked'])
+
+        links = self.client.fetch_episode_links(eps, {'start': 1, 'end': 2})
+        self.assertIn(1, links)
+        self.assertNotIn(2, links)
+        self.assertEqual(
+            self.client.udb_episode_dict[1]['subtitles'],
+            {'English': 'https://dramahq.tv/subs/en.vtt'},
+        )
+
+
+if __name__ == '__main__':
+    unittest.main()
