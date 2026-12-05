@@ -138,8 +138,38 @@ class DramaHQClientTests(unittest.TestCase):
                 'watchUrl': '/watch/drama/the-secret-of-girls/season-1/episode-1', 'isLocked': False}]
         links = self.client.fetch_episode_links(eps, {'start': 1, 'end': 1})
         self.assertIn(1, links)
-        self.assertEqual(self.client._send_request.call_count, 1)
-        self.assertIn('/api/v1/extract/tv/304367/1/1', self.client._send_request.call_args.args[0])
+        self.assertIn('/api/v1/extract/tv/304367/1/1', self.client._send_request.call_args_list[0].args[0])
+        self.assertFalse(any('/watch/drama/' in c.args[0] for c in self.client._send_request.call_args_list))
+
+    def test_403_primary_stream_falls_back_to_orbit(self):
+        extract_resp = Mock()
+        extract_resp.status_code = 200
+        extract_resp.json.return_value = {
+            'success': True,
+            'audioLanguageGroups': [{'servers': [{'directCdnUrl': 'https://cdn.example/403/index.m3u8'}]}],
+        }
+        orbit_resp = Mock()
+        orbit_resp.status_code = 200
+        orbit_resp.json.return_value = {
+            'success': True,
+            'streamUrl': '/api/v1/orbit/hls/tv%3A304367%3As1%3Ae1/0/master.m3u8',
+            'subtitles': [{'label': 'English', 'url': '/api/v1/orbit/vtt?u=en.vtt'}],
+        }
+        self.client._send_request = Mock(side_effect=[extract_resp, orbit_resp])
+        self.client._is_hls_playable = Mock(return_value=False)
+        self.client._get_download_links = Mock(side_effect=[
+            {'1080': {'downloadLink': 'https://cdn.example/403/index.m3u8', 'downloadType': 'hls', 'resolution_size': '1920x1080'}},
+            {'1080': {'downloadLink': 'https://dramahq.tv/api/v1/orbit/hls/tv%3A304367%3As1%3Ae1/0/master.m3u8', 'downloadType': 'hls', 'resolution_size': None}},
+        ])
+
+        eps = [{'episode': 1, 'season': 1, 'tmdbId': 304367, 'mediaType': 'tv',
+                'watchUrl': '/watch/drama/the-secret-of-girls/season-1/episode-1', 'isLocked': False}]
+        links = self.client.fetch_episode_links(eps, {'start': 1, 'end': 1})
+        self.assertIn('orbit/hls', links[1]['1080']['downloadLink'])
+        self.assertEqual(
+            self.client.udb_episode_dict[1]['subtitles'],
+            {'English': 'https://dramahq.tv/api/v1/orbit/vtt?u=en.vtt'},
+        )
 
 
 if __name__ == '__main__':

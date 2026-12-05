@@ -184,11 +184,14 @@ class DramaHQClient(BaseClient):
             if link:
                 break
 
-        if not link and wp.get('streamUrl'):
-            link = urljoin(self.base_url, wp['streamUrl'])
+        if not link:
+            for key in ('directStreamUrl', 'streamUrl'):
+                if wp.get(key):
+                    link = urljoin(self.base_url, wp[key])
+                    break
 
         subtitles = {}
-        for sub in wp.get('subtitleTracks') or []:
+        for sub in (wp.get('subtitleTracks') or wp.get('subtitles') or []):
             if not isinstance(sub, dict):
                 continue
             sub_url = sub.get('url') or sub.get('src')
@@ -197,6 +200,61 @@ class DramaHQClient(BaseClient):
                 subtitles[label] = urljoin(self.base_url, sub_url)
 
         return link, subtitles
+
+    def _fetch_orbit_payload(self, episode, watch_data, watch_url):
+        '''Fetch stream + subtitles from DramaHQ Orbit (Direct HD) endpoint.'''
+        tmdb_id = (watch_data or {}).get('tmdbId') or episode.get('tmdbId')
+        if not tmdb_id:
+            return None
+        media_type = (watch_data or {}).get('mediaType') or episode.get('mediaType') or 'tv'
+        if media_type == 'movie':
+            orbit_url = f'{self.base_url}api/v1/orbit/extract/movie/{tmdb_id}'
+        else:
+            season = (watch_data or {}).get('season') or episode.get('season') or 1
+            ep_num = (watch_data or {}).get('episode') or episode.get('episode') or 1
+            if isinstance(ep_num, float) and ep_num.is_integer():
+                ep_num = int(ep_num)
+            orbit_url = f'{self.base_url}api/v1/orbit/extract/tv/{tmdb_id}/{season}/{ep_num}'
+
+        resp = self._send_request(
+            orbit_url, referer=watch_url, extra_headers=self._headers(watch_url),
+            return_type='raw', silent=True,
+        )
+        if resp is None or getattr(resp, 'status_code', 0) != 200:
+            return None
+        try:
+            data = resp.json()
+            return data if isinstance(data, dict) and data.get('success') else None
+        except Exception:
+            return None
+
+    def _is_hls_playable(self, resolved_links, referer):
+        '''Verify the first HLS segment is not 403-blocked before committing to a server.'''
+        if not isinstance(resolved_links, dict) or not resolved_links:
+            return False
+        first_entry = next(iter(resolved_links.values()), None)
+        if not isinstance(first_entry, dict):
+            return True
+        m3u8_url = first_entry.get('downloadLink') or ''
+        if '.m3u8' not in m3u8_url.split('?')[0].lower():
+            return True
+        try:
+            m3u8_resp = self._send_request(m3u8_url, referer=referer, return_type='raw', silent=True)
+            if m3u8_resp is None:
+                return True
+            if getattr(m3u8_resp, 'status_code', 200) == 403:
+                return False
+            text = getattr(m3u8_resp, 'text', '') or ''
+            seg_line = next((l.strip() for l in text.splitlines() if l.strip() and not l.startswith('#')), None)
+            if not seg_line:
+                return True
+            seg_url = urljoin(m3u8_url, seg_line)
+            seg_resp = self._send_request(seg_url, referer=referer, return_type='raw', silent=True)
+            if seg_resp is not None and getattr(seg_resp, 'status_code', 200) == 403:
+                return False
+        except Exception:
+            return True
+        return True
 
     def _fetch_extract_payload(self, episode, watch_data, watch_url):
         '''Fallback to DramaHQ extract API when SSR warmPayload is null.'''
@@ -247,6 +305,7 @@ class DramaHQClient(BaseClient):
                 continue
 
             watch_url = urljoin(self.base_url, episode.get('watchUrl', ''))
+            watch_data = None
             link, subtitles = None, {}
             if episode.get('tmdbId'):
                 extract_data = self._fetch_extract_payload(episode, None, watch_url)
@@ -258,7 +317,38 @@ class DramaHQClient(BaseClient):
                 if not link and not episode.get('tmdbId'):
                     extract_data = self._fetch_extract_payload(episode, watch_data, watch_url)
                     link, subtitles = self._extract_stream_and_subs(extract_data)
-            if not link:
+
+            resolved = None
+            if link:
+                link_type = 'hls' if '.m3u8' in link.split('?')[0].lower() else 'mp4'
+                try:
+                    resolved = self._get_download_links(
+                        [{'file': link, 'type': link_type}], watch_url, self.preferred_urls, self.blacklist_urls
+                    )
+                except Exception:
+                    resolved = None
+                if resolved and not self._is_hls_playable(resolved, watch_url):
+                    self.logger.info(f'DramaHQ primary stream returned 403 for ep {ep}; falling back to Orbit')
+                    resolved = None
+                    link = None
+
+            if not resolved:
+                orbit_data = self._fetch_orbit_payload(episode, watch_data, watch_url)
+                orbit_link, orbit_subs = self._extract_stream_and_subs(orbit_data)
+                if orbit_link:
+                    link = orbit_link
+                    if orbit_subs:
+                        subtitles = orbit_subs
+                    link_type = 'hls' if '.m3u8' in link.split('?')[0].lower() else 'mp4'
+                    try:
+                        resolved = self._get_download_links(
+                            [{'file': link, 'type': link_type}], watch_url, self.preferred_urls, self.blacklist_urls
+                        )
+                    except Exception as e:
+                        self.logger.error(f'DramaHQ Orbit failed to extract download links for episode {ep}: {e}')
+                        resolved = None
+
+            if not link or not resolved:
                 self.logger.warning(f'DramaHQ: no playable stream found for episode {ep}')
                 continue
 
@@ -266,16 +356,6 @@ class DramaHQClient(BaseClient):
             self._update_udb_dict(ep, {'streamLink': link, 'refererLink': watch_url})
             if subtitles:
                 self._update_udb_dict(ep, {'subtitles': subtitles})
-
-            link_type = 'hls' if '.m3u8' in link.split('?')[0].lower() else 'mp4'
-            m3u8_links = [{'file': link, 'type': link_type}]
-            try:
-                resolved = self._get_download_links(
-                    m3u8_links, watch_url, self.preferred_urls, self.blacklist_urls
-                )
-            except Exception as e:
-                self.logger.error(f'DramaHQ failed to extract download links for episode {ep}: {e}')
-                continue
 
             download_links[ep] = resolved
             self._show_episode_links(ep, resolved, 'Episode')
