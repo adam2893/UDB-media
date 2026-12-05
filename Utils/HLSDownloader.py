@@ -153,10 +153,10 @@ class HLSDownloader(BaseDownloader):
         # Add audio input if available, else use the default audio from the m3u8 file
         if self.audio:
             command.append(f'-i "{self.audio}"')
-            maps.append('-map 1:a')
+            maps.append('-map 1:a?')
             stream_idx += 1
         else:
-            maps.append('-map 0:a')
+            maps.append('-map 0:a?')
 
         # Prepare the command if subtitles are present
         for i, (lang, url) in enumerate(self.subtitles.items(), start=stream_idx):
