@@ -1,7 +1,7 @@
 services:
-  udb-sonarr:
+  udb-media:
     build: .
-    container_name: udb-sonarr
+    container_name: udb-media
     restart: unless-stopped
     volumes:
       # Config directory — put config_sonarr.yaml inside ./config

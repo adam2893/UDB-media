@@ -790,16 +790,23 @@ class BaseClient():
             self.logger.error(f'{client} requires a chrome browser to be installed. Unable to proceed further!')
             self._exit(0)
 
-        # dynamically fetch the chrome version
-        self.logger.debug('Dynamically fetching the installed Chrome version')
-        try:
-            main_version = __get_chrome_version(chrome_path)
-            self.logger.debug(f'Current chrome version: {main_version}')
-        except Exception as e:
-            self.logger.error(f'Failed to fetch Chrome version. Error: {e}')
-            self._exit(0)
+        # dynamically fetch the chrome version (cached per-class to avoid repeated forks)
+        main_version = getattr(type(self), '_cached_chrome_version', None)
+        if main_version is None:
+            self.logger.debug('Dynamically fetching the installed Chrome version')
+            try:
+                main_version = __get_chrome_version(chrome_path)
+                type(self)._cached_chrome_version = main_version
+                self.logger.debug(f'Current chrome version: {main_version}')
+            except Exception as e:
+                self.logger.error(f'Failed to fetch Chrome version. Error: {e}')
+                self._exit(0)
 
-        return uc.Chrome(headless=True, version_main=main_version)
+        options = uc.ChromeOptions()
+        options.add_argument('--no-sandbox')
+        options.add_argument('--disable-dev-shm-usage')
+        options.add_argument('--disable-gpu')
+        return uc.Chrome(headless=True, version_main=main_version, options=options)
 
     # step-7
     def cleanup(self):

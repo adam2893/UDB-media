@@ -389,6 +389,12 @@ class UDBSonarrDaemon:
             if not client:
                 continue
 
+            if client_name == 'animepahe':
+                origins = [c.upper() for c in SeriesMatcher.series_origin_countries(sonarr_series)]
+                if origins and 'JP' not in origins:
+                    self.logger.debug(f'Skipping animepahe for [{series_title}] (origin={origins})')
+                    continue
+
             if client_name == '7movies':
                 try:
                     primary = client.lookup_series(sonarr_series, tmdb_client=self.tmdb_client)
@@ -1222,6 +1228,12 @@ class UDBSonarrDaemon:
             client = self.site_clients.get(client_name)
             if not client:
                 continue
+
+            if client_name == 'animepahe':
+                origins = [c.upper() for c in SeriesMatcher.series_origin_countries(radarr_movie)]
+                if origins and 'JP' not in origins:
+                    self.logger.debug(f'Skipping animepahe for movie [{movie_title}] (origin={origins})')
+                    continue
 
             if client_name == '7movies':
                 try:

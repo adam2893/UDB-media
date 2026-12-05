@@ -1,8 +1,8 @@
-# UDB-Sonarr
+# UDB-media
 
 Automatically download missing episodes and movies from Asian streaming sites (KissKh, DramaHQ, AnimePahe, Asiaflix, 7Movies) straight into your Sonarr and Radarr libraries.
 
-UDB-Sonarr is a fork of [UDB](https://github.com/Prudhvi-pln/udb) (Ultimate-Download-Bot) that adds a **Sonarr integration daemon**. Instead of running UDB's interactive CLI, it polls Sonarr for monitored series with missing episodes, searches the site clients, downloads the episodes into Sonarr's series folders, and triggers a rescan so Sonarr imports them.
+UDB-media is a fork of [UDB](https://github.com/Prudhvi-pln/udb) (Ultimate-Download-Bot) that adds a **Sonarr & Radarr integration daemon**. Instead of running UDB's interactive CLI, it polls Sonarr/Radarr for missing episodes and movies, searches the site clients, downloads into your library folders, and triggers a rescan so Sonarr/Radarr import them.
 
 ## How it works
 
@@ -55,8 +55,8 @@ The daemon tries each configured client in order until one has the series. Clien
 ## Quick start (native)
 
 ```bash
-git clone https://github.com/adam2893/udb-sonarr.git
-cd udb-sonarr
+git clone https://github.com/adam2893/UDB-media.git
+cd UDB-media
 pip install -r requirements.txt
 
 # ffmpeg required:
@@ -108,7 +108,7 @@ Container paths (see `docker-compose.yml`):
 
 See `docker-compose.yml` for both networking options.
 
-Pre-built image: `ghcr.io/adam2893/udb-sonarr:latest` (built automatically by CI on every push to `main`).
+Pre-built image: `ghcr.io/adam2893/udb-media:latest` (built automatically by CI on every push to `main`).
 
 ## How paths work
 
@@ -127,8 +127,8 @@ The final path must exist on the host **and** match where Sonarr scans. If the m
 
 | Field | Value |
 |---|---|
-| Name | `udb-sonarr` |
-| Repository | `ghcr.io/adam2893/udb-sonarr:latest` |
+| Name | `udb-media` |
+| Repository | `ghcr.io/adam2893/udb-media:latest` |
 | Network type | `Host` |
 
 Paths (click **Add another Path** for each):
@@ -171,7 +171,7 @@ Click **Apply** — Unraid pulls the image and starts the container.
 
 **Notes**
 - Host networking means the container reaches Sonarr at `localhost:8989`. If Sonarr runs in its own container on a custom Unraid network, set Network type to that network and `UDB_SONARR_URL` to `http://sonarr:8989`.
-- An optional Unraid template is included at [`unraid/udb-sonarr.xml`](unraid/udb-sonarr.xml) — copy it to `/boot/config/plugins/dockerMan/templates-user/` and it'll appear in the template dropdown when adding a container, with all the above variables pre-filled.
+- An optional Unraid template is included at [`unraid/udb-media.xml`](unraid/udb-media.xml) — copy it to `/boot/config/plugins/dockerMan/templates-user/` and it'll appear in the template dropdown when adding a container, with all the above variables pre-filled.
 
 ## Configuration
 

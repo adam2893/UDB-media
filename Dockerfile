@@ -10,6 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg \
         chromium \
         chromium-driver \
+        tini \
         build-essential \
         curl \
     && rm -rf /var/lib/apt/lists/*
@@ -30,6 +31,6 @@ RUN mkdir -p /config /tv /downloads
 ENV PYTHONUNBUFFERED=1
 ENV CONFIG_FILE=/config/config_sonarr.yaml
 
-# Entrypoint: run the daemon with the mounted config
-ENTRYPOINT ["python3", "udb_sonarr.py"]
+# Entrypoint: tini reaps zombie Chromium/ffmpeg child processes as PID 1
+ENTRYPOINT ["tini", "--", "python3", "udb_sonarr.py"]
 CMD ["-c", "/config/config_sonarr.yaml"]
