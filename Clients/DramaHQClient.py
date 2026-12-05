@@ -229,32 +229,56 @@ class DramaHQClient(BaseClient):
             return None
 
     def _is_hls_playable(self, resolved_links, referer):
-        '''Verify the first HLS segment is not 403-blocked before committing to a server.'''
+        '''Verify the first HLS video (and audio) segment is reachable (status < 400).'''
         if not isinstance(resolved_links, dict) or not resolved_links:
             return False
         first_entry = next(iter(resolved_links.values()), None)
         if not isinstance(first_entry, dict):
             return True
-        m3u8_url = first_entry.get('downloadLink') or ''
-        if '.m3u8' not in m3u8_url.split('?')[0].lower():
-            return True
-        try:
-            m3u8_resp = self._send_request(m3u8_url, referer=referer, return_type='raw', silent=True)
-            if m3u8_resp is None:
-                return True
-            if getattr(m3u8_resp, 'status_code', 200) == 403:
+
+        probe_headers = dict(getattr(self, 'header', {}))
+        probe_headers.update(self._headers(referer))
+        for key in ('downloadLink', 'audioLink'):
+            m3u8_url = first_entry.get(key) or ''
+            if not m3u8_url or '.m3u8' not in m3u8_url.split('?')[0].lower():
+                continue
+            try:
+                m3u8_resp = self.req_session.get(m3u8_url, headers=probe_headers, timeout=10)
+                if m3u8_resp.status_code >= 400:
+                    return False
+                seg_line = next((l.strip() for l in m3u8_resp.text.splitlines() if l.strip() and not l.startswith('#')), None)
+                if not seg_line:
+                    continue
+                seg_url = urljoin(m3u8_url, seg_line)
+                seg_resp = self.req_session.get(seg_url, headers=probe_headers, timeout=10)
+                if seg_resp.status_code >= 400:
+                    return False
+            except Exception:
                 return False
-            text = getattr(m3u8_resp, 'text', '') or ''
-            seg_line = next((l.strip() for l in text.splitlines() if l.strip() and not l.startswith('#')), None)
-            if not seg_line:
-                return True
-            seg_url = urljoin(m3u8_url, seg_line)
-            seg_resp = self._send_request(seg_url, referer=referer, return_type='raw', silent=True)
-            if seg_resp is not None and getattr(seg_resp, 'status_code', 200) == 403:
-                return False
-        except Exception:
-            return True
         return True
+
+    def _orbit_candidate_urls(self, orbit_data):
+        '''Return deduplicated stream URLs from Orbit payload (streamUrl + sources[]).'''
+        if not isinstance(orbit_data, dict):
+            return []
+        candidates = []
+        seen = set()
+
+        def _add(raw):
+            if not raw:
+                return
+            full = urljoin(self.base_url, raw)
+            if full not in seen:
+                seen.add(full)
+                candidates.append(full)
+
+        _add(orbit_data.get('directStreamUrl'))
+        _add(orbit_data.get('streamUrl'))
+        for src in orbit_data.get('sources') or []:
+            if isinstance(src, dict):
+                _add(src.get('directUrl'))
+                _add(src.get('url'))
+        return candidates
 
     def _fetch_extract_payload(self, episode, watch_data, watch_url):
         '''Fallback to DramaHQ extract API when SSR warmPayload is null.'''
@@ -334,19 +358,23 @@ class DramaHQClient(BaseClient):
 
             if not resolved:
                 orbit_data = self._fetch_orbit_payload(episode, watch_data, watch_url)
-                orbit_link, orbit_subs = self._extract_stream_and_subs(orbit_data)
-                if orbit_link:
-                    link = orbit_link
-                    if orbit_subs:
-                        subtitles = orbit_subs
-                    link_type = 'hls' if '.m3u8' in link.split('?')[0].lower() else 'mp4'
+                _, orbit_subs = self._extract_stream_and_subs(orbit_data)
+                for candidate_url in self._orbit_candidate_urls(orbit_data):
+                    link_type = 'hls' if '.m3u8' in candidate_url.split('?')[0].lower() else 'mp4'
                     try:
-                        resolved = self._get_download_links(
-                            [{'file': link, 'type': link_type}], watch_url, self.preferred_urls, self.blacklist_urls
+                        cand_resolved = self._get_download_links(
+                            [{'file': candidate_url, 'type': link_type}], watch_url, self.preferred_urls, self.blacklist_urls
                         )
                     except Exception as e:
-                        self.logger.error(f'DramaHQ Orbit failed to extract download links for episode {ep}: {e}')
-                        resolved = None
+                        self.logger.debug(f'DramaHQ Orbit candidate failed for ep {ep}: {e}')
+                        continue
+                    if cand_resolved and self._is_hls_playable(cand_resolved, watch_url):
+                        resolved = cand_resolved
+                        link = candidate_url
+                        if orbit_subs:
+                            subtitles = orbit_subs
+                        break
+                    self.logger.info(f'DramaHQ Orbit source unavailable for ep {ep}; trying next source')
 
             if not link or not resolved:
                 self.logger.warning(f'DramaHQ: no playable stream found for episode {ep}')

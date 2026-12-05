@@ -24,6 +24,8 @@ from Clients.DramaHQClient import DramaHQClient
 class DramaHQClientTests(unittest.TestCase):
     def setUp(self):
         self.client = DramaHQClient({'base_url': 'https://dramahq.tv/'})
+        self.client.req_session = Mock()
+        self.client.req_session.get.return_value = Mock(status_code=200, text='')
 
     def test_search_parses_catalog_results(self):
         resp = Mock()
@@ -98,6 +100,34 @@ class DramaHQClientTests(unittest.TestCase):
             {'English': 'https://dramahq.tv/subs/en.vtt'},
         )
 
+    def test_orbit_502_audio_falls_back_to_second_orbit_source(self):
+        extract_resp = Mock(status_code=200)
+        extract_resp.json.return_value = {'success': True}
+        orbit_resp = Mock(status_code=200)
+        orbit_resp.json.return_value = {
+            'success': True,
+            'streamUrl': '/api/v1/orbit/hls/tv:304367:s1:e2/0/master.m3u8',
+            'sources': [
+                {'url': '/api/v1/orbit/hls/tv:304367:s1:e2/0/master.m3u8'},
+                {'url': '/api/v1/orbit/hls/tv:304367:s1:e2/1/master.m3u8'},
+            ],
+        }
+        self.client._send_request = Mock(side_effect=[extract_resp, '', orbit_resp])
+        self.client._get_download_links = Mock(side_effect=[
+            {'720': {'downloadLink': 'https://dramahq.tv/api/v1/orbit/hls/0/master.m3u8',
+                     'audioLink': 'https://dramahq.tv/api/v1/orbit/hls/0/audio.m3u8',
+                     'downloadType': 'hls', 'resolution_size': '1280x720'}},
+            {'720': {'downloadLink': 'https://dramahq.tv/api/v1/orbit/hls/1/master.m3u8',
+                     'audioLink': 'https://dramahq.tv/api/v1/orbit/hls/1/audio.m3u8',
+                     'downloadType': 'hls', 'resolution_size': '1280x720'}},
+        ])
+        self.client._is_hls_playable = Mock(side_effect=[False, True])
+
+        eps = [{'episode': 2, 'season': 1, 'tmdbId': 304367, 'mediaType': 'tv',
+                'watchUrl': '/watch/drama/the-secret-of-girls/season-1/episode-2', 'isLocked': False}]
+        links = self.client.fetch_episode_links(eps, {'start': 2, 'end': 2})
+        self.assertIn('/1/master.m3u8', links[2]['720']['downloadLink'])
+
     def test_null_warm_payload_falls_back_to_extract_api(self):
         watch_html = f'<script type="application/json">{json.dumps({"tmdbId": 304367, "mediaType": "tv", "season": 1, "episode": 1, "warmPayload": None})}</script>'
         extract_resp = Mock()
@@ -156,7 +186,7 @@ class DramaHQClientTests(unittest.TestCase):
             'subtitles': [{'label': 'English', 'url': '/api/v1/orbit/vtt?u=en.vtt'}],
         }
         self.client._send_request = Mock(side_effect=[extract_resp, orbit_resp])
-        self.client._is_hls_playable = Mock(return_value=False)
+        self.client._is_hls_playable = Mock(side_effect=[False, True])
         self.client._get_download_links = Mock(side_effect=[
             {'1080': {'downloadLink': 'https://cdn.example/403/index.m3u8', 'downloadType': 'hls', 'resolution_size': '1920x1080'}},
             {'1080': {'downloadLink': 'https://dramahq.tv/api/v1/orbit/hls/tv%3A304367%3As1%3Ae1/0/master.m3u8', 'downloadType': 'hls', 'resolution_size': None}},
