@@ -98,6 +98,28 @@ class DramaHQClientTests(unittest.TestCase):
             {'English': 'https://dramahq.tv/subs/en.vtt'},
         )
 
+    def test_null_warm_payload_falls_back_to_extract_api(self):
+        watch_html = f'<script type="application/json">{json.dumps({"tmdbId": 304367, "mediaType": "tv", "season": 1, "episode": 1, "warmPayload": None})}</script>'
+        extract_resp = Mock()
+        extract_resp.status_code = 200
+        extract_resp.json.return_value = {
+            'success': True,
+            'audioLanguageGroups': [{
+                'servers': [{'directCdnUrl': 'https://cdn.example/ep1/index.m3u8'}],
+            }],
+            'subtitleTracks': [{'label': 'English (KissKH)', 'url': '/api/v1/subtitles/kisskh?url=en.srt'}],
+        }
+        self.client._send_request = Mock(side_effect=[watch_html, extract_resp])
+        self.client._get_download_links = Mock(return_value={
+            '1080': {'downloadLink': 'https://cdn.example/ep1/index.m3u8', 'downloadType': 'hls', 'resolution_size': '1920x1080'}
+        })
+
+        eps = [{'episode': 1, 'season': 1, 'tmdbId': 304367, 'mediaType': 'tv',
+                'watchUrl': '/watch/drama/the-secret-of-girls/season-1/episode-1', 'isLocked': False}]
+        links = self.client.fetch_episode_links(eps, {'start': 1, 'end': 1})
+        self.assertIn(1, links)
+        self.assertIn('English (KissKH)', self.client.udb_episode_dict[1]['subtitles'])
+
 
 if __name__ == '__main__':
     unittest.main()

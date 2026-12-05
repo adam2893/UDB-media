@@ -120,14 +120,18 @@ class DramaHQClient(BaseClient):
             self.logger.warning(f'DramaHQ detail page had no embedded state: {full_url}')
             return []
 
+        tmdb_id = data.get('tmdbId') or target_series.get('series_id')
+        media_type = data.get('mediaType') or target_series.get('series_type') or 'tv'
         episodes = data.get('episodes') or []
         title = target_series.get('title', 'Drama')
-        if not episodes and (target_series.get('series_type') == 'movie' or '/movie/' in detail_url):
+        if not episodes and (media_type == 'movie' or '/movie/' in detail_url):
             slug = data.get('cleanSlug') or detail_url.rstrip('/').split('/')[-1]
             watch_url = f'/watch/movie/{slug}'
             return [{
                 'episode': 1,
                 'season': 1,
+                'tmdbId': tmdb_id,
+                'mediaType': 'movie',
                 'episodeName': f'{title} Movie',
                 'episodeId': watch_url,
                 'watchUrl': watch_url,
@@ -146,6 +150,8 @@ class DramaHQClient(BaseClient):
             all_episodes.append({
                 'episode': int(ep_num) if float(ep_num).is_integer() else float(ep_num),
                 'season': int(season_num),
+                'tmdbId': tmdb_id,
+                'mediaType': media_type,
                 'episodeName': f'{title} S{int(season_num):02d}E{int(ep_num):02d}',
                 'episodeId': watch_url,
                 'watchUrl': watch_url,
@@ -154,10 +160,12 @@ class DramaHQClient(BaseClient):
 
         return sorted(all_episodes, key=lambda x: (x['season'], x['episode']))
 
-    def _extract_stream_and_subs(self, watch_data):
-        '''Extract best stream URL and subtitle dict from a watch page payload.'''
-        wp = (watch_data or {}).get('warmPayload') or {}
-        if not wp:
+    def _extract_stream_and_subs(self, payload):
+        '''Extract best stream URL and subtitle dict from warmPayload or extract JSON.'''
+        if not isinstance(payload, dict):
+            return None, {}
+        wp = payload.get('warmPayload') if 'warmPayload' in payload else payload
+        if not isinstance(wp, dict) or not wp:
             return None, {}
 
         link = None
@@ -190,6 +198,33 @@ class DramaHQClient(BaseClient):
 
         return link, subtitles
 
+    def _fetch_extract_payload(self, episode, watch_data, watch_url):
+        '''Fallback to DramaHQ extract API when SSR warmPayload is null.'''
+        tmdb_id = (watch_data or {}).get('tmdbId') or episode.get('tmdbId')
+        if not tmdb_id:
+            return None
+        media_type = (watch_data or {}).get('mediaType') or episode.get('mediaType') or 'tv'
+        if media_type == 'movie':
+            extract_url = f'{self.base_url}api/v1/extract/movie/{tmdb_id}'
+        else:
+            season = (watch_data or {}).get('season') or episode.get('season') or 1
+            ep_num = (watch_data or {}).get('episode') or episode.get('episode') or 1
+            if isinstance(ep_num, float) and ep_num.is_integer():
+                ep_num = int(ep_num)
+            extract_url = f'{self.base_url}api/v1/extract/tv/{tmdb_id}/{season}/{ep_num}'
+
+        resp = self._send_request(
+            extract_url, referer=watch_url, extra_headers=self._headers(watch_url),
+            return_type='raw', silent=True,
+        )
+        if resp is None or getattr(resp, 'status_code', 0) != 200:
+            return None
+        try:
+            data = resp.json()
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
     # step-4
     def fetch_episode_links(self, episodes, ep_ranges):
         '''
@@ -215,6 +250,9 @@ class DramaHQClient(BaseClient):
             html = self._send_request(watch_url, referer=self.base_url, extra_headers=self._headers(), return_type='text', silent=True)
             watch_data = self._extract_page_json(html)
             link, subtitles = self._extract_stream_and_subs(watch_data)
+            if not link:
+                extract_data = self._fetch_extract_payload(episode, watch_data, watch_url)
+                link, subtitles = self._extract_stream_and_subs(extract_data)
             if not link:
                 self.logger.warning(f'DramaHQ: no playable stream found for episode {ep}')
                 continue
