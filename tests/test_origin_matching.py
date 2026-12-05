@@ -98,6 +98,19 @@ class OriginMatchingTests(unittest.TestCase):
         self.assertIsNotNone(matched)
         self.assertEqual(matched[2]['title'], 'The Hidden Shadows (2026)')
 
+    def test_series_match_cache_skips_repeat_search(self):
+        self.daemon._series_match_cache = {}
+        series = {'id': 88, 'title': 'Chinese Show', 'year': 2025, 'countryCode': 'CN'}
+        self.daemon.site_clients['test'].search.return_value = {
+            1: {'title': 'Chinese Show', 'country': 'China', 'year': '2025'}
+        }
+        first = self.daemon.find_series_on_clients('Chinese Show', series)
+        calls_after_first = self.daemon.site_clients['test'].search.call_count
+        second = self.daemon.find_series_on_clients('Chinese Show', series)
+        self.assertIsNotNone(first)
+        self.assertEqual(first[:4], second[:4])
+        self.assertEqual(self.daemon.site_clients['test'].search.call_count, calls_after_first)
+
 
 if __name__ == '__main__':
     unittest.main()

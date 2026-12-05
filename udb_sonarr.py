@@ -167,8 +167,10 @@ class UDBSonarrDaemon:
         else:
             self.site_client_names = ['kisskh']
 
-        # Track downloads to avoid re-downloading in same session
+        # Track downloads and matched series/movies across poll cycles
         self.completed_downloads: Dict[str, bool] = {}
+        self._series_match_cache: Dict[Any, Any] = {}
+        self._movie_match_cache: Dict[Any, Any] = {}
 
     def init_logging(self):
         '''Initialize logging using UDB's logger system.'''
@@ -340,6 +342,13 @@ class UDBSonarrDaemon:
         sites that keep one series (KissKh). Tries clients in order; returns
         first client with a match.
         '''
+        series_id = sonarr_series.get('id')
+        match_cache = getattr(self, '_series_match_cache', None)
+        if isinstance(match_cache, dict) and series_id is not None and series_id in match_cache:
+            c_name, c_inst, c_primary, c_variants = match_cache[series_id]
+            self.logger.debug(f'Using cached site match for [{series_title}] -> {c_name}')
+            return (c_name, c_inst, c_primary, c_variants, None)
+
         sonarr_series = self._enrich_series_origin(sonarr_series)
 
         # Collect alternate titles once for both site search fallback and matching:
@@ -427,7 +436,7 @@ class UDBSonarrDaemon:
             for query in queries:
                 self.logger.debug(f'Searching for [{query}] on {client_name}')
                 try:
-                    search_results = client.search(query)
+                    search_results = client.search(query, media_type='tv') if client_name == 'kisskh' else client.search(query)
                 except Exception as e:
                     self.logger.warning(f'{client_name} search failed for [{query}]: {e}')
                     search_results = None
@@ -562,6 +571,8 @@ class UDBSonarrDaemon:
             return None
 
         client_name, client, primary, variants = chosen
+        if isinstance(match_cache, dict) and series_id is not None:
+            match_cache[series_id] = (client_name, client, primary, variants)
         # Fetch episodes list (will be split for KissKh)
         try:
             episodes = client.fetch_episodes_list(primary)
@@ -977,6 +988,8 @@ class UDBSonarrDaemon:
 
             if not site_episodes:
                 self.logger.warning(f'No episodes found on {client_name} for [{matched_series.get("title")}]')
+                if isinstance(getattr(self, '_series_match_cache', None), dict):
+                    self._series_match_cache.pop(series_id, None)
                 total_skipped += len(missing_eps)
                 continue
 
@@ -1190,6 +1203,13 @@ class UDBSonarrDaemon:
         Try each configured site client to find a Radarr movie.
         Returns: (client_name, client_instance, matched_movie_dict) or None.
         '''
+        movie_id = radarr_movie.get('id')
+        match_cache = getattr(self, '_movie_match_cache', None)
+        if isinstance(match_cache, dict) and movie_id is not None and movie_id in match_cache:
+            cached = match_cache[movie_id]
+            self.logger.debug(f'Using cached movie match for [{movie_title}] -> {cached[0]}')
+            return cached
+
         radarr_movie = self._enrich_movie_origin(radarr_movie)
         extra_titles = []
         seen_titles = {movie_title.strip().lower()}
@@ -1239,6 +1259,8 @@ class UDBSonarrDaemon:
                 try:
                     primary = client.lookup_movie(radarr_movie)
                     if primary:
+                        if isinstance(match_cache, dict) and movie_id is not None:
+                            match_cache[movie_id] = (client_name, client, primary)
                         return (client_name, client, primary)
                 except Exception as e:
                     self.logger.warning(f'7movies movie lookup failed: {e}')
@@ -1256,7 +1278,7 @@ class UDBSonarrDaemon:
 
             for query in queries:
                 try:
-                    search_results = client.search(query)
+                    search_results = client.search(query, media_type='movie') if client_name == 'kisskh' else client.search(query)
                 except Exception as e:
                     self.logger.warning(f'{client_name} movie search failed for [{query}]: {e}')
                     continue
@@ -1290,6 +1312,8 @@ class UDBSonarrDaemon:
                 colprint('results',
                          f'  MATCHED movie [{movie_title}] on {client_name} -> [{primary.get("title")}] '
                          f'({primary.get("country", "?")}, {primary.get("year", "?")}, raw title {raw:.2f})')
+                if isinstance(match_cache, dict) and movie_id is not None:
+                    match_cache[movie_id] = (client_name, client, primary)
                 return (client_name, client, primary)
 
         return None
@@ -1452,6 +1476,8 @@ class UDBSonarrDaemon:
             )
             if not movie_episodes:
                 self.logger.warning(f'No playable movie entry found on {client_name} for [{movie_title}]')
+                if isinstance(getattr(self, '_movie_match_cache', None), dict):
+                    self._movie_match_cache.pop(movie_id, None)
                 skipped += 1
                 continue
 

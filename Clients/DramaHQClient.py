@@ -247,12 +247,17 @@ class DramaHQClient(BaseClient):
                 continue
 
             watch_url = urljoin(self.base_url, episode.get('watchUrl', ''))
-            html = self._send_request(watch_url, referer=self.base_url, extra_headers=self._headers(), return_type='text', silent=True)
-            watch_data = self._extract_page_json(html)
-            link, subtitles = self._extract_stream_and_subs(watch_data)
-            if not link:
-                extract_data = self._fetch_extract_payload(episode, watch_data, watch_url)
+            link, subtitles = None, {}
+            if episode.get('tmdbId'):
+                extract_data = self._fetch_extract_payload(episode, None, watch_url)
                 link, subtitles = self._extract_stream_and_subs(extract_data)
+            if not link:
+                html = self._send_request(watch_url, referer=self.base_url, extra_headers=self._headers(), return_type='text', silent=True)
+                watch_data = self._extract_page_json(html)
+                link, subtitles = self._extract_stream_and_subs(watch_data)
+                if not link and not episode.get('tmdbId'):
+                    extract_data = self._fetch_extract_payload(episode, watch_data, watch_url)
+                    link, subtitles = self._extract_stream_and_subs(extract_data)
             if not link:
                 self.logger.warning(f'DramaHQ: no playable stream found for episode {ep}')
                 continue

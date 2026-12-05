@@ -1,6 +1,7 @@
 __author__ = 'Prudhvi PLN'
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from quickjs import Context as quickjsContext
 from urllib.parse import quote_plus
 
@@ -200,7 +201,7 @@ class KissKhClient(BaseClient):
         return stream_link, subtitles_dict
 
     # step-1
-    def search(self, keyword):
+    def search(self, keyword, media_type=None):
         '''
         search for drama based on a keyword
         '''
@@ -230,40 +231,65 @@ class KissKhClient(BaseClient):
         # url encode search keyword
         search_key = quote_plus(keyword)
 
+        allowed_codes = None
+        if not search_type:
+            if media_type == 'tv':
+                allowed_codes = {'1', '3'}
+            elif media_type == 'movie':
+                allowed_codes = {'2', '4'}
+
+        raw_entries = []
         for code, type in search_types.items():
             if search_type and search_type != code:
+                continue
+            if allowed_codes and code not in allowed_codes:
                 continue
             self._colprint('blurred', f"-------------- {type} --------------")
             self.logger.debug(f'Searching for {type} with keyword: {keyword}')
             search_url = self.search_url + search_key + '&type=' + str(code)
-            search_data = self._send_request(search_url, return_type='json')[:search_limit]
-            # if len(search_data) == 0:
-            #     self.logger.error('Nothing here')
-
-            # Get basic details available from the site
+            search_data = (self._send_request(search_url, return_type='json') or [])[:search_limit]
             for result in search_data:
-                series_id = result['id']
-                self.logger.debug(f'Fetching additional details for series_id: {series_id}')
-                series_data = self._send_request(self.series_url + str(series_id), return_type='json')
-                item = {
-                    'title': series_data['title'],
-                    'series_id': series_id,
-                    'country': series_data['country'],
-                    'episodesCount': series_data['episodesCount'],
-                    'series_type': series_data['type'],
-                    'status': series_data['status'],
-                    'episodes': series_data['episodes'],
-                    'description': series_data.get('description', ''),
-                }
-                try:
-                    item['year'] = series_data['releaseDate'].split('-')[0]
-                except:
-                    item['year'] = 'XXXX'
+                if isinstance(result, dict) and 'id' in result:
+                    raw_entries.append(result['id'])
 
-                # Add index to every search result
-                search_results[idx] = item
-                self._show_search_results(idx, item)
-                idx += 1
+        # Deduplicate while preserving order, then fetch Drama/{id} details in parallel
+        unique_ids = list(dict.fromkeys(raw_entries))
+        if not unique_ids:
+            return search_results
+
+        def _fetch_detail(sid):
+            self.logger.debug(f'Fetching additional details for series_id: {sid}')
+            try:
+                return sid, self._send_request(self.series_url + str(sid), return_type='json')
+            except Exception as e:
+                self.logger.debug(f'Failed to fetch KissKh details for {sid}: {e}')
+                return sid, None
+
+        workers = min(8, len(unique_ids))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            details = list(pool.map(_fetch_detail, unique_ids))
+
+        for series_id, series_data in details:
+            if not isinstance(series_data, dict):
+                continue
+            item = {
+                'title': series_data['title'],
+                'series_id': series_id,
+                'country': series_data['country'],
+                'episodesCount': series_data['episodesCount'],
+                'series_type': series_data['type'],
+                'status': series_data['status'],
+                'episodes': series_data['episodes'],
+                'description': series_data.get('description', ''),
+            }
+            try:
+                item['year'] = series_data['releaseDate'].split('-')[0]
+            except Exception:
+                item['year'] = 'XXXX'
+
+            search_results[idx] = item
+            self._show_search_results(idx, item)
+            idx += 1
 
         return search_results
 
