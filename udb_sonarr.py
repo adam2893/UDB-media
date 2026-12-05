@@ -37,8 +37,9 @@ from Utils.commons import (
     threaded, delete_old_logs, get_ffmpeg_version, DownloadController
 )
 
-# Sonarr integration
+# Sonarr / Radarr integration
 from Clients.SonarrClient import SonarrClient
+from Clients.RadarrClient import RadarrClient
 from Clients.SeriesMatcher import SeriesMatcher
 
 # UDB site clients (imported lazily in init_site_client to avoid requiring
@@ -60,6 +61,7 @@ class UDBSonarrDaemon:
         self.args = args
         self.logger = None
         self.sonarr = None
+        self.radarr = None
         self.matcher = None
         self.site_clients: Dict[str, Any] = {}
         self.disable_colors = args.disable_colors
@@ -100,6 +102,23 @@ class UDBSonarrDaemon:
         if isinstance(tags_cfg, str):
             tags_cfg = [t.strip() for t in tags_cfg.split(',') if t.strip()]
         self.filter_tags = [str(t).strip().lower() for t in (tags_cfg or []) if str(t).strip()]
+
+        # Radarr config (optional) — env vars override YAML
+        self.config.setdefault('RadarrConfig', {})
+        radarr_config = self.config['RadarrConfig']
+        radarr_env_overrides = {
+            'UDB_RADARR_URL': 'url',
+            'UDB_RADARR_API_KEY': 'api_key',
+            'UDB_RADARR_ROOT_FOLDER': 'root_folder',
+            'UDB_RADARR_TAGS': 'tags',
+        }
+        for env_key, cfg_key in radarr_env_overrides.items():
+            if os.environ.get(env_key):
+                radarr_config[cfg_key] = os.environ[env_key]
+        r_tags_cfg = radarr_config.get('tags', [])
+        if isinstance(r_tags_cfg, str):
+            r_tags_cfg = [t.strip() for t in r_tags_cfg.split(',') if t.strip()]
+        self.radarr_filter_tags = [str(t).strip().lower() for t in (r_tags_cfg or []) if str(t).strip()]
 
         # Downloader config (reused from UDB)
         self.downloader_config = config.get('DownloaderConfig', {})
@@ -183,15 +202,29 @@ class UDBSonarrDaemon:
             self.logger.debug(f'ffmpeg version: {".".join(map(str, ffmpeg_version))}')
 
     def init_sonarr(self):
-        '''Initialize Sonarr API client and test connection.'''
+        '''Initialize Sonarr API client and test connection if configured.'''
         sonarr_config = self.config.get('SonarrConfig', {})
-        if not sonarr_config.get('url') or not sonarr_config.get('api_key'):
-            colprint('error', 'SonarrConfig.url and SonarrConfig.api_key are required in config')
-            raise ExitException(1)
+        has_sonarr = bool(sonarr_config.get('url') and sonarr_config.get('api_key')
+                          and sonarr_config.get('api_key') != 'YOUR_SONARR_API_KEY_HERE')
+        if not has_sonarr:
+            return
 
         self.sonarr = SonarrClient(sonarr_config)
         if not self.sonarr.test_connection():
             colprint('error', 'Cannot connect to Sonarr. Check URL and API key in config.')
+            raise ExitException(1)
+
+    def init_radarr(self):
+        '''Initialize Radarr API client and test connection if configured.'''
+        radarr_config = self.config.get('RadarrConfig', {})
+        has_radarr = bool(radarr_config.get('url') and radarr_config.get('api_key')
+                          and radarr_config.get('api_key') != 'YOUR_RADARR_API_KEY_HERE')
+        if not has_radarr:
+            return
+
+        self.radarr = RadarrClient(radarr_config)
+        if not self.radarr.test_connection():
+            colprint('error', 'Cannot connect to Radarr. Check URL and API key in config.')
             raise ExitException(1)
 
     def init_matcher(self):
@@ -205,6 +238,9 @@ class UDBSonarrDaemon:
         }
         self.matcher = SeriesMatcher(matcher_config)
         self.title_aliases = sonarr_config.get('title_aliases', {}) or {}
+        radarr_aliases = self.config.get('RadarrConfig', {}).get('title_aliases', {}) or {}
+        if isinstance(radarr_aliases, dict) and radarr_aliases:
+            self.title_aliases = {**self.title_aliases, **radarr_aliases}
 
         # Optional TMDB integration: resolves alternate/original titles so the
         # matcher can find shows whose site title differs from Sonarr's.
@@ -829,10 +865,13 @@ class UDBSonarrDaemon:
         self.logger.info(f'--- Poll cycle started at {get_current_time()} ---')
         colprint('header', f'\n[{"DRY-RUN" if self.dry_run else "ACTIVE"}] Poll cycle started at {get_current_time()}')
 
-        # Step 1: Get monitored series
-        series_list = self.sonarr.get_monitored_series()
+        # Step 1: Get monitored series (if Sonarr is configured)
+        series_list = self.sonarr.get_monitored_series() if self.sonarr else []
         if not series_list:
-            self.logger.info('No monitored series found in Sonarr')
+            if self.sonarr:
+                self.logger.info('No monitored series found in Sonarr')
+            if self.radarr:
+                self.run_radarr_cycle()
             return
 
         # Tag filter: only process series with at least one configured tag
@@ -840,6 +879,8 @@ class UDBSonarrDaemon:
             series_list = self.sonarr.filter_series_by_tags(series_list, self.filter_tags)
             if not series_list:
                 self.logger.info('No monitored series match the configured tags')
+                if self.radarr:
+                    self.run_radarr_cycle()
                 return
 
         total_downloaded = 0
@@ -1120,6 +1161,322 @@ class UDBSonarrDaemon:
         self.logger.info(summary)
         colprint('header', f'\n{summary}')
 
+        if self.radarr:
+            self.run_radarr_cycle()
+
+    def _enrich_movie_origin(self, movie):
+        if SeriesMatcher.series_origin_countries(movie) or not self.tmdb_client:
+            return movie
+        try:
+            origins = self.tmdb_client.get_movie_origin_countries(tmdb_id=movie.get('tmdbId'))
+            if isinstance(origins, list):
+                origins = [c for c in origins if isinstance(c, str) and c.strip()]
+                if origins:
+                    enriched = dict(movie)
+                    enriched['originCountries'] = origins
+                    return enriched
+        except Exception:
+            self.logger.debug('TMDB movie origin lookup unavailable')
+        return movie
+
+    def find_movie_on_clients(self, movie_title: str, radarr_movie: Dict):
+        '''
+        Try each configured site client to find a Radarr movie.
+        Returns: (client_name, client_instance, matched_movie_dict) or None.
+        '''
+        radarr_movie = self._enrich_movie_origin(radarr_movie)
+        extra_titles = []
+        seen_titles = {movie_title.strip().lower()}
+
+        def _add_alias(title):
+            if not isinstance(title, str):
+                return
+            t = title.strip()
+            if t and t.lower() not in seen_titles:
+                seen_titles.add(t.lower())
+                extra_titles.append(t)
+
+        title_aliases = getattr(self, 'title_aliases', {}) or {}
+        if isinstance(title_aliases, dict):
+            movie_id = radarr_movie.get('id')
+            title_lower = movie_title.strip().lower()
+            for key, val in title_aliases.items():
+                if (movie_id is not None and str(key) == str(movie_id)) or str(key).strip().lower() == title_lower:
+                    for v in (val if isinstance(val, list) else [val]):
+                        _add_alias(v)
+
+        _add_alias(radarr_movie.get('originalTitle'))
+        for alt in radarr_movie.get('alternateTitles', []) or []:
+            _add_alias(alt.get('title') if isinstance(alt, dict) else alt)
+
+        movie_synopsis = ''
+        if self.tmdb_client and radarr_movie.get('tmdbId'):
+            try:
+                for alias in self.tmdb_client.get_movie_aliases(tmdb_id=radarr_movie['tmdbId']):
+                    _add_alias(alias)
+                movie_synopsis = self.tmdb_client.get_movie_overview(tmdb_id=radarr_movie['tmdbId'])
+            except Exception as e:
+                self.logger.debug(f'TMDB movie lookup failed for [{movie_title}]: {e}')
+
+        for client_name in self.site_client_names:
+            client = self.site_clients.get(client_name)
+            if not client:
+                continue
+
+            if client_name == '7movies':
+                try:
+                    primary = client.lookup_movie(radarr_movie)
+                    if primary:
+                        return (client_name, client, primary)
+                except Exception as e:
+                    self.logger.warning(f'7movies movie lookup failed: {e}')
+                continue
+
+            queries = [movie_title]
+            year = str(radarr_movie.get('year', '')).strip()
+            if year and year.isdigit():
+                queries.append(f'{movie_title} {year}')
+            ascii_aliases = [t for t in extra_titles if t.isascii()]
+            non_ascii_aliases = [t for t in extra_titles if not t.isascii()]
+            for alias in (ascii_aliases + non_ascii_aliases)[:10]:
+                if alias not in queries:
+                    queries.append(alias)
+
+            for query in queries:
+                try:
+                    search_results = client.search(query)
+                except Exception as e:
+                    self.logger.warning(f'{client_name} movie search failed for [{query}]: {e}')
+                    continue
+                if not search_results:
+                    continue
+
+                if SeriesMatcher.series_origin_countries(radarr_movie):
+                    filtered = {}
+                    for idx, result in search_results.items():
+                        rc = result.get('country') or ''
+                        if rc and not SeriesMatcher.series_country_matches(radarr_movie, rc):
+                            continue
+                        filtered[idx] = result
+                    search_results = filtered
+
+                scored = self.matcher.score_all_results(
+                    radarr_movie, search_results,
+                    extra_titles=extra_titles, sonarr_synopsis=movie_synopsis,
+                )
+                above = [
+                    (score, idx, res, raw) for score, idx, res, raw in scored
+                    if self.matcher.is_qualified(radarr_movie, res, raw, movie_synopsis, extra_titles=extra_titles)
+                ]
+                if not above:
+                    continue
+
+                # Prefer entries explicitly marked as movies when qualified
+                movie_above = [m for m in above if 'movie' in str(m[2].get('series_type', '')).lower()]
+                _, _, primary, raw = movie_above[0] if movie_above else above[0]
+                self.logger.info(f'Found movie [{movie_title}] on {client_name} -> [{primary.get("title")}] (raw: {raw:.2f})')
+                colprint('results',
+                         f'  MATCHED movie [{movie_title}] on {client_name} -> [{primary.get("title")}] '
+                         f'({primary.get("country", "?")}, {primary.get("year", "?")}, raw title {raw:.2f})')
+                return (client_name, client, primary)
+
+        return None
+
+    def download_movie(self, client, radarr_movie: Dict, matched_movie: Dict,
+                       movie_episodes: List, movie_path: str) -> bool:
+        '''Download a movie into Radarr's target folder. Returns True on success.'''
+        try:
+            is_sevenmovies = (self.site_clients.get('7movies') is client
+                              or client.__class__.__name__ == 'SevenMoviesClient')
+            ep = movie_episodes[0]
+            ep_num = float(ep.get('episode', 1))
+            ep_ranges = {'start': ep_num, 'end': ep_num, 'specific_no': [ep_num]}
+
+            download_links = client.fetch_episode_links([ep] if is_sevenmovies else movie_episodes, ep_ranges)
+            if not download_links:
+                self.logger.error(f'No download links returned for movie [{radarr_movie.get("title")}]')
+                return False
+
+            ep_links = download_links.get(ep_num) or download_links.get(int(ep_num)) or next(iter(download_links.values()), None)
+            if not ep_links or 'error' in ep_links:
+                self.logger.error(f'Error in download links for movie [{radarr_movie.get("title")}]')
+                return False
+
+            numeric_res = {r: v for r, v in ep_links.items() if str(r).isdigit()}
+            selected_res = None
+            for q in self.qualities:
+                if q in numeric_res:
+                    selected_res = q
+                    break
+            if selected_res is None:
+                selected_res = (
+                    client._resolution_selector(numeric_res, self.qualities[0], client.selector_strategy)
+                    if numeric_res else ('unknown' if is_sevenmovies and 'unknown' in ep_links else None)
+                )
+            if not selected_res or selected_res not in ep_links:
+                self.logger.error(f'No suitable resolution found for movie [{radarr_movie.get("title")}]')
+                return False
+
+            res_data = ep_links[selected_res]
+            download_link = res_data['downloadLink']
+            download_type = res_data.get('downloadType', 'hls')
+
+            os.makedirs(movie_path, exist_ok=True)
+            try:
+                os.chmod(movie_path, 0o775)
+                os.chown(movie_path, self.puid, self.pgid)
+            except OSError:
+                pass
+
+            filename = self.radarr.get_movie_filename(radarr_movie, extension='mkv')
+            output_path = os.path.join(movie_path, filename)
+            if os.path.exists(output_path):
+                self.logger.info(f'  Movie file already exists: {output_path}')
+                return True
+
+            site_ep_data = client.udb_episode_dict.get(ep_num, client.udb_episode_dict.get(int(ep_num), {}))
+            referer = (res_data.get('refererLink') or res_data.get('referer')
+                       or site_ep_data.get('refererLink') or site_ep_data.get('referer')
+                       or getattr(client, 'base_url', ''))
+            ep_details = {
+                'episodeName': filename,
+                'downloadLink': download_link,
+                'downloadType': download_type,
+                'season': 1,
+                'type': 'movie',
+            }
+            if res_data.get('audioLink'):
+                ep_details['audio'] = res_data['audioLink']
+            if is_sevenmovies:
+                ep_details['refererLink'] = referer
+            if 'subtitles' in site_ep_data:
+                ep_details['subtitles'] = site_ep_data['subtitles']
+            if 'encrypted_subs_details' in site_ep_data:
+                ep_details['encrypted_subs_details'] = site_ep_data['encrypted_subs_details']
+
+            from Utils.HLSDownloader import HLSDownloader
+            from Utils.BaseDownloader import BaseDownloader
+
+            if self.downloader_type == 'yt-dlp' or download_type == 'embed':
+                from Utils.YtDlpDownloader import YtDlpDownloader
+                dl_config = dict(self.downloader_config)
+                dl_config['download_dir'] = movie_path
+                dl_config['quality'] = int(self.qualities[0]) if is_sevenmovies and selected_res == 'unknown' else int(selected_res)
+                dl_config['referer'] = referer if is_sevenmovies else getattr(client, 'base_url', '')
+                dl_config['_aes_decrypt'] = getattr(client, '_aes_decrypt', None)
+                dl_client = YtDlpDownloader(dl_config, ep_details)
+                links_to_try = [download_link] + list(res_data.get('alternateLinks', []))
+                status, msg = 1, 'no sources'
+                for link in links_to_try:
+                    status, msg = dl_client.start_download(link)
+                    if status == 0:
+                        break
+                if status == 0:
+                    dl_client.download_subtitles()
+                if status != 0:
+                    self.logger.error(f'Movie download failed for {filename}: {msg}')
+                    return False
+            else:
+                dl_config = dict(self.downloader_config)
+                dl_config['download_dir'] = movie_path
+                dl_config['use_season_folder'] = False
+                dl_config['_controller'] = DownloadController()
+                dl_client = HLSDownloader(dl_config, ep_details) if download_type == 'hls' else BaseDownloader(dl_config, ep_details)
+                status, msg = dl_client.start_download(download_link)
+                dl_client._cleanup_out_dirs()
+                if status != 0:
+                    self.logger.error(f'Movie download failed for {filename}: {msg}')
+                    return False
+
+            try:
+                os.chmod(output_path, 0o664)
+                os.chown(output_path, self.puid, self.pgid)
+            except OSError:
+                pass
+            return True
+        except Exception as e:
+            self.logger.error(f'Movie download error: {e}')
+            self.logger.debug(f'Stacktrace: {traceback.format_exc()}')
+            return False
+
+    def run_radarr_cycle(self):
+        '''Poll Radarr for monitored missing movies and download them.'''
+        cycle_start = time.time()
+        self.logger.info('--- Radarr poll cycle started ---')
+        colprint('header', f'\n[{"DRY-RUN" if self.dry_run else "ACTIVE"}] Radarr poll cycle started')
+
+        movies = self.radarr.get_monitored_missing_movies()
+        if not movies:
+            self.logger.info('No monitored missing movies found in Radarr')
+            return
+
+        if self.radarr_filter_tags:
+            movies = self.radarr.filter_movies_by_tags(movies, self.radarr_filter_tags)
+            if not movies:
+                self.logger.info('No monitored missing movies match configured Radarr tags')
+                return
+
+        downloaded = skipped = failed = 0
+        for movie in movies:
+            movie_id = movie['id']
+            movie_title = movie['title']
+            movie_key = f'movie-{movie_id}'
+            if movie_key in self.completed_downloads:
+                skipped += 1
+                continue
+
+            found = self.find_movie_on_clients(movie_title, movie)
+            if not found:
+                self.logger.warning(f'No match for movie [{movie_title}] on any site client')
+                skipped += 1
+                continue
+
+            client_name, client, matched_movie = found
+            is_sevenmovies = (self.site_clients.get('7movies') is client
+                              or client.__class__.__name__ == 'SevenMoviesClient')
+            movie_episodes = (
+                list(matched_movie.get('episodes', [])) if is_sevenmovies
+                else client.fetch_episodes_list(matched_movie)
+            )
+            if not movie_episodes:
+                self.logger.warning(f'No playable movie entry found on {client_name} for [{movie_title}]')
+                skipped += 1
+                continue
+
+            movie_path = self.radarr.get_movie_path(movie)
+            if not movie_path:
+                self.logger.error(f'No path found for movie [{movie_title}]')
+                failed += 1
+                continue
+
+            if self.dry_run:
+                colprint('yellow', f'  [DRY-RUN] Would download movie [{movie_title}] from {client_name} -> {movie_path}')
+                skipped += 1
+                continue
+
+            colprint('predefined', f'  Downloading movie [{movie_title}] from {client_name}')
+            if self.download_movie(client, movie, matched_movie, movie_episodes, movie_path):
+                downloaded += 1
+                self.completed_downloads[movie_key] = True
+                colprint('success', f'    Downloaded movie: {movie_title}')
+                rescan_cmd = self.radarr.trigger_rescan(movie_id)
+                if rescan_cmd and rescan_cmd.get('id'):
+                    self.radarr.wait_for_command(rescan_cmd['id'], timeout=120)
+                imported = self.radarr.get_imported_movie_path(movie_id)
+                if imported:
+                    colprint('success', f'    Imported movie: {movie_title} -> {imported}')
+            else:
+                failed += 1
+                colprint('error', f'    Failed movie: {movie_title}')
+
+        elapsed = time.time() - cycle_start
+        summary = (
+            f'Radarr cycle complete in {pretty_time(int(elapsed), fmt="h m s")}: '
+            f'{downloaded} downloaded, {skipped} skipped, {failed} failed'
+        )
+        self.logger.info(summary)
+        colprint('header', f'\n{summary}')
+
     @staticmethod
     def _match_exact_season_episode(sonarr_ep, site_episodes):
         '''Match explicit season and episode numbers, never flat offsets.'''
@@ -1340,11 +1697,18 @@ class UDBSonarrDaemon:
         self.init_logging()
         self.check_ffmpeg()
         self.init_sonarr()
+        self.init_radarr()
+        if not self.sonarr and not self.radarr:
+            colprint('error', 'Configure at least one of SonarrConfig or RadarrConfig (url + api_key).')
+            raise ExitException(1)
         self.init_matcher()
         self.init_site_client()
 
         colprint('header', f'\nUDB-Sonarr v{__version__} daemon started')
-        colprint('results', f'  Sonarr: {self.config["SonarrConfig"]["url"]}')
+        if self.sonarr:
+            colprint('results', f'  Sonarr: {self.config["SonarrConfig"]["url"]}')
+        if self.radarr:
+            colprint('results', f'  Radarr: {self.config["RadarrConfig"]["url"]}')
         colprint('results', f'  Site clients: {", ".join(self.site_clients.keys())}')
         colprint('results', f'  Downloader: {self.downloader_type}')
         colprint('results', f'  Quality: {"/".join(self.qualities)}p')

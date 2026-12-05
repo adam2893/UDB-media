@@ -1,6 +1,6 @@
 # UDB-Sonarr
 
-Automatically download missing episodes from Asian streaming sites (KissKh, DramaHQ, AnimePahe, Asiaflix, 7Movies) straight into your Sonarr library.
+Automatically download missing episodes and movies from Asian streaming sites (KissKh, DramaHQ, AnimePahe, Asiaflix, 7Movies) straight into your Sonarr and Radarr libraries.
 
 UDB-Sonarr is a fork of [UDB](https://github.com/Prudhvi-pln/udb) (Ultimate-Download-Bot) that adds a **Sonarr integration daemon**. Instead of running UDB's interactive CLI, it polls Sonarr for monitored series with missing episodes, searches the site clients, downloads the episodes into Sonarr's series folders, and triggers a rescan so Sonarr imports them.
 
@@ -39,7 +39,7 @@ The daemon tries each configured client in order until one has the series. Clien
 
 ## Features
 
-- **Sonarr API integration** — reads monitored series + missing episodes, triggers `RescanSeries` after downloads
+- **Sonarr & Radarr API integration** — reads monitored series/missing episodes from Sonarr and missing movies from Radarr, triggers `RescanSeries` / `RescanMovie` after downloads
 - **Smart series matching** — fuzzy title + year matching, per-season episode offset mapping for multi-season shows
 - **Resilient KissKh client** — kkey token caching, refresh-on-failure retry, optional [KissKH-Api](https://github.com/beorgsh/KissKH-Api) microservice fallback for Cloudflare blocks
 - **Two downloader backends** — UDB's native HLS/MP4 pipeline (AES + encrypted-subtitle support), or a [kisskh-dl](https://github.com/debakarr/kisskh-dl)-style **yt-dlp** wrapper (`downloader_type: yt-dlp`) that also handles embed hosts (streamtape/mixdrop/vidmoly)
@@ -156,6 +156,10 @@ Paths (click **Add another Path** for each):
 | `UDB_POLL_INTERVAL_MINUTES` | `30` | how often to check Sonarr |
 | `UDB_TAGS` | *(optional)* | only process series with these Sonarr tags, comma-separated (e.g. `asiandrama,kdrama`) — leave empty for all |
 | `UDB_TMDB_API_KEY` | *(optional)* | free TMDB key (themoviedb.org → Settings → API) — enables matching by alternate/original titles |
+| `UDB_RADARR_URL` | *(optional)* | Radarr address (e.g. `http://localhost:7878`) — enables movie polling |
+| `UDB_RADARR_API_KEY` | *(optional)* | Radarr → Settings → General → API Key |
+| `UDB_RADARR_ROOT_FOLDER` | *(optional)* | container path prefix for downloaded movies |
+| `UDB_RADARR_TAGS` | *(optional)* | only process movies with these Radarr tags, comma-separated |
 
 > **Config file optional:** if `UDB_SONARR_URL` + `UDB_API_KEY` are set as variables, you don't need `config_sonarr.yaml` at all — the daemon runs on defaults + variables. The `/config` path only matters if you want advanced settings (season mappings, client-specific options, `downloader_type: yt-dlp`).
 
@@ -189,6 +193,13 @@ SonarrConfig:
   verify_country: true             # penalize wrong-country matches (uses Sonarr countryCode)
   season_mappings: {}              # multi-season episode offset overrides
   title_aliases: {}                # manual alternate search titles per series ID or title
+
+RadarrConfig:                      # optional — enable to also fetch missing movies
+  url: ''                          # e.g. http://localhost:7878
+  api_key: ''
+  root_folder: ''
+  tags: []
+  title_aliases: {}
 ```
 
 **Tag filtering:** the daemon only processes series that carry at least one of the configured `tags`. In Sonarr, open a series → **Tags** → add a tag (e.g. `asiandrama`), then set `tags: [asiandrama]` here (or `UDB_TAGS=asiandrama` in Unraid). Anything untagged — like Western shows — is skipped. Use multiple tags as an OR filter (`["asiandrama", "kdrama"]`).

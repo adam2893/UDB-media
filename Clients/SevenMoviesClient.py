@@ -68,6 +68,42 @@ class SevenMoviesClient(BaseClient):
         except (requests.RequestException, ValueError):
             return None
 
+    def lookup_movie(self, radarr_movie):
+        tmdb_id = self._id(radarr_movie.get('tmdbId'))
+        if not tmdb_id:
+            return None
+        try:
+            soup = BS(self._request('get', f'{self.base_url}/movie/{tmdb_id}').text,
+                      'html.parser')
+            title_node = soup.select_one('h1')
+            title_meta = soup.select_one('meta[property="og:title"]')
+            title = (title_node.get_text(' ', strip=True) if title_node else
+                     title_meta.get('content', '') if title_meta else '')
+            if not title and title_node:
+                image = title_node.select_one('img[alt]')
+                title = image.get('alt', '') if image else ''
+            if not title and title_meta:
+                title = title_meta.get('content', '').split(' — ')[0]
+            if not title or re.search(r'not found|404', title, re.I):
+                return None
+            year = re.search(r'\b(?:19|20)\d{2}\b', soup.get_text(' ', strip=True))
+            return {
+                'title': title,
+                'series_id': tmdb_id,
+                'tmdb_id': tmdb_id,
+                'media_type': 'movie',
+                'year': int(year.group()) if year else None,
+                'episodes': [{
+                    'episode': 1,
+                    'season': 1,
+                    'tmdb_id': tmdb_id,
+                    'media_type': 'movie',
+                    'episodeName': f'{title} Movie',
+                }],
+            }
+        except (requests.RequestException, ValueError):
+            return None
+
     def _episodes(self, soup, tmdb_id):
         found = {}
         for anchor in soup.select('a[href], [data-navigation-href]'):
@@ -137,15 +173,21 @@ class SevenMoviesClient(BaseClient):
                 continue
             try:
                 tmdb_id = self._id(episode.get('tmdb_id') or episode.get('series_id'))
+                is_movie = episode.get('media_type') == 'movie'
                 season = self._id(episode.get('seasonNumber') or episode.get('season'))
-                if not tmdb_id or not season or number < 1:
+                if not tmdb_id or (not is_movie and (not season or number < 1)):
                     continue
-                watch = f'{self.base_url}/tv/{tmdb_id}/watch?season={season}&episode={number}'
+                if is_movie:
+                    watch = f'{self.base_url}/movie/{tmdb_id}/watch'
+                    token_body = {'tmdbId': tmdb_id, 'type': 'movie'}
+                    path = f'movie/{tmdb_id}'
+                else:
+                    watch = f'{self.base_url}/tv/{tmdb_id}/watch?season={season}&episode={number}'
+                    token_body = {'tmdbId': tmdb_id, 'type': 'tv', 'season': season, 'episode': number}
+                    path = f'tv/{tmdb_id}/{season}/{number}'
                 token = self._request('post', self.base_url + '/api/playback-token',
-                                      json={'tmdbId': tmdb_id, 'type': 'tv', 'season': season,
-                                            'episode': number},
+                                      json=token_body,
                                       headers={'Origin': self.base_url, 'Referer': watch}).json()['token']
-                path = f'tv/{tmdb_id}/{season}/{number}'
                 boot = self._request('get', self.embed_origin + '/api/boot/' + path,
                                      params={'token': token, 'shell': 1},
                                      headers={'x-embed-parent': self.base_url}).json()

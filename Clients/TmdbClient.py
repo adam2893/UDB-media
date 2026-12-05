@@ -28,6 +28,8 @@ class TmdbClient:
         # Share successful TV details across aliases, overview and origin lookups.
         self._detail_cache: Dict[int, Dict] = {}
         self._origin_cache: Dict[int, List[str]] = {}
+        self._movie_detail_cache: Dict[int, Dict] = {}
+        self._movie_alias_cache: Dict[int, List[str]] = {}
 
     def _get_series_detail(self, tmdb_id: int) -> Dict:
         if tmdb_id not in self._detail_cache:
@@ -147,3 +149,68 @@ class TmdbClient:
                         countries.append(code)
         self._origin_cache[resolved] = countries
         return list(countries)
+
+    def _get_movie_detail(self, tmdb_id: int) -> Dict:
+        if tmdb_id not in self._movie_detail_cache:
+            detail = self._get(f'/movie/{tmdb_id}')
+            if not isinstance(detail, dict):
+                raise ValueError('Invalid TMDB movie detail response')
+            self._movie_detail_cache[tmdb_id] = detail
+        return self._movie_detail_cache[tmdb_id]
+
+    def get_movie_aliases(self, tmdb_id: Optional[int] = None) -> List[str]:
+        '''Return alternate + original titles for a movie from TMDB.'''
+        if not tmdb_id:
+            return []
+        if tmdb_id in self._movie_alias_cache:
+            return self._movie_alias_cache[tmdb_id]
+
+        aliases: List[str] = []
+        try:
+            data = self._get(f'/movie/{tmdb_id}/alternative_titles')
+            for entry in data.get('titles', []) or []:
+                title = entry.get('title')
+                if title and title not in aliases:
+                    aliases.append(title)
+        except Exception as e:
+            self.logger.warning(f'TMDB movie alternative_titles failed for id {tmdb_id}: {e}')
+
+        try:
+            detail = self._get_movie_detail(tmdb_id)
+            for key in ('title', 'original_title'):
+                val = detail.get(key)
+                if val and val not in aliases:
+                    aliases.append(val)
+        except Exception as e:
+            self.logger.warning(f'TMDB movie detail failed for id {tmdb_id}: {e}')
+
+        self._movie_alias_cache[tmdb_id] = aliases
+        return aliases
+
+    def get_movie_overview(self, tmdb_id: Optional[int] = None) -> str:
+        if not tmdb_id:
+            return ''
+        try:
+            return self._get_movie_detail(tmdb_id).get('overview', '')
+        except Exception:
+            return ''
+
+    def get_movie_origin_countries(self, tmdb_id: Optional[int] = None) -> List[str]:
+        if not tmdb_id:
+            return []
+        try:
+            detail = self._get_movie_detail(tmdb_id)
+        except Exception:
+            return []
+        countries: List[str] = []
+        for country in detail.get('origin_country') or []:
+            if isinstance(country, str) and len(country) == 2 and country.isascii() and country.isalpha():
+                code = country.upper()
+                if code not in countries:
+                    countries.append(code)
+        if not countries:
+            for pc in detail.get('production_countries') or []:
+                code = (pc.get('iso_3166_1') or '').upper() if isinstance(pc, dict) else ''
+                if len(code) == 2 and code.isascii() and code.isalpha() and code not in countries:
+                    countries.append(code)
+        return countries

@@ -122,6 +122,18 @@ class DramaHQClient(BaseClient):
 
         episodes = data.get('episodes') or []
         title = target_series.get('title', 'Drama')
+        if not episodes and (target_series.get('series_type') == 'movie' or '/movie/' in detail_url):
+            slug = data.get('cleanSlug') or detail_url.rstrip('/').split('/')[-1]
+            watch_url = f'/watch/movie/{slug}'
+            return [{
+                'episode': 1,
+                'season': 1,
+                'episodeName': f'{title} Movie',
+                'episodeId': watch_url,
+                'watchUrl': watch_url,
+                'isLocked': False,
+            }]
+
         all_episodes = []
         for ep in episodes:
             if not isinstance(ep, dict):

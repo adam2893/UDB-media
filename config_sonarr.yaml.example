@@ -82,6 +82,22 @@ SonarrConfig:
   title_aliases: {}
 
 # ─────────────────────────────────────────────────────────────
+# Radarr Configuration (OPTIONAL — enable to also fetch missing movies)
+# ─────────────────────────────────────────────────────────────
+RadarrConfig:
+  # Radarr URL (leave empty or omit to disable Radarr polling)
+  url: ''
+  # API key - find in Radarr: Settings > General > API Key
+  api_key: ''
+  api_version: v3
+  # Optional root folder override for movies
+  root_folder: ''
+  # Only process movies with at least one of these Radarr tags ([] = all)
+  tags: []
+  # Optional movie title alias overrides (same format as SonarrConfig.title_aliases)
+  title_aliases: {}
+
+# ─────────────────────────────────────────────────────────────
 # KissKh Client Configuration
 # ─────────────────────────────────────────────────────────────
 Anime, Drama, Movies & TV Shows (Kisskh):
